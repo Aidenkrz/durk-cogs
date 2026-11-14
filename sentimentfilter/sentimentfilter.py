@@ -17,10 +17,18 @@ MAX_TIMEOUT_SECONDS = 28 * 24 * 60 * 60  # Discord's hard limit
 LEGACY_IDENTIFIER = 1234567890  # MessageFilter's Config identifier
 ERROR_LOG_INTERVAL = 300  # seconds between repeated API error warnings
 HAPPY_THRESHOLD = 0.5  # targeted users' messages must be at least this likely to be very happy
+HARM_THRESHOLD = 0.5  # messages this likely to tell someone to hurt themselves are always removed
 
 GREEN, YELLOW, RED = 0x00FF00, 0xFFD700, 0xFF0000
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".heic")
 URL_RE = re.compile(r"<?https?://\S+>?")
+# Common disguised "kill yourself" phrasings, matched by _harm_match. Backs up Jev's harm question,
+# which can be outvoted by friendly words around the phrase.
+LEET = str.maketrans("013457@$!|", "oieastasil")
+SELF_HARM_RE = re.compile(
+    r"\bk+\s*y+\s*s+\b"
+    r"|\b(?:k+r*[iy]+l+|un\s*alive|neck|hang|end)\s*(?:your|ur|yo|u)\s*(?:self|selves|sef|slef)\b"
+)
 # Only these are messages a user typed; the rest are system messages like pins and thread creation.
 USER_MESSAGE_TYPES = (discord.MessageType.default, discord.MessageType.reply)
 
@@ -104,7 +112,17 @@ class SentimentFilter(commands.Cog):
         await self.config.legacy_imported.set(True)
 
     @staticmethod
-    def _should_remove(judgement: Judgement, settings: dict) -> bool:
+    def _harm_match(text: str) -> Optional[str]:
+        """The disguised self-harm phrase in the text, if any."""
+        normalized = re.sub(r"[^a-z\s]", "", text.lower().translate(LEET))
+        match = SELF_HARM_RE.search(normalized)
+        return match.group(0) if match else None
+
+    @classmethod
+    def _should_remove(cls, judgement: Judgement, settings: dict, text: str) -> bool:
+        # Telling someone to hurt themselves skips the threshold and severity limit.
+        if judgement.harm >= HARM_THRESHOLD or cls._harm_match(text):
+            return True
         if judgement.flagged_p < settings["threshold"]:
             return False
         allowed = settings["allowed_severity"]
@@ -222,7 +240,7 @@ class SentimentFilter(commands.Cog):
             return
 
         social_credit = self.bot.get_cog("SocialCredit")
-        if self._should_remove(judgement, settings) or (targeted and judgement.happy < HAPPY_THRESHOLD):
+        if self._should_remove(judgement, settings, message.content) or (targeted and judgement.happy < HAPPY_THRESHOLD):
             await self._enforce(message, judgement, settings, self._channel_key(message), social_credit, targeted)
         elif social_credit and not targeted and judgement.flagged_p < settings["threshold"]:
             # Flagged messages under the severity limit stay up but earn nothing.
@@ -305,7 +323,7 @@ class SentimentFilter(commands.Cog):
                 author.id,
                 message.guild.id,
                 message.channel.id,
-                compound_score=-judgement.severity / 4,
+                compound_score=-max(judgement.severity / 4, judgement.harm),
             )
 
     async def _send_log(
@@ -334,6 +352,7 @@ class SentimentFilter(commands.Cog):
         else:
             embed.add_field(name="Confidence", value=f"{judgement.flagged_p:.2f} (cutoff {settings['threshold']})")
             embed.add_field(name="Severity", value=f"{judgement.severity_label} ({judgement.severity:.2f}/4)")
+            embed.add_field(name="Harm", value=self._harm_text(judgement, message.content))
             if judgement.happy is not None:
                 embed.add_field(name="Happiness", value=f"{judgement.happy:.2f} (needs {HAPPY_THRESHOLD})")
         embed.set_author(
@@ -507,7 +526,7 @@ class SentimentFilter(commands.Cog):
             except JevError as exc:
                 return await ctx.send(f"Jev request failed: {exc}")
 
-        flagged = self._should_remove(judgement, settings)
+        flagged = self._should_remove(judgement, settings, text)
         embed = discord.Embed(
             title="Sentiment Analysis",
             description=_clip(f"**Text:** {text}", 2000),
@@ -516,6 +535,7 @@ class SentimentFilter(commands.Cog):
         embed.add_field(name="Confidence", value=f"`{judgement.flagged_p:.2f}` (cutoff `{settings['threshold']}`)")
         embed.add_field(name="Severity", value=f"{judgement.severity_label} (`{judgement.severity:.2f}`/4)")
         embed.add_field(name="Positive Tone", value=f"`{judgement.positive:.2f}`")
+        embed.add_field(name="Harm", value=self._harm_text(judgement, text))
         embed.add_field(name="Happiness", value=f"`{judgement.happy:.2f}` (filtered users need `{HAPPY_THRESHOLD}`)")
         embed.add_field(name="Would Remove", value="Yes" if flagged else "No", inline=False)
         embed.add_field(
@@ -526,6 +546,11 @@ class SentimentFilter(commands.Cog):
         if judgement.cost is not None:
             embed.set_footer(text=f"Cost: ${judgement.cost:.6f}")
         await ctx.send(embed=embed)
+
+    def _harm_text(self, judgement: Judgement, text: str) -> str:
+        match = self._harm_match(text)
+        value = f"{judgement.harm:.2f} (cutoff {HARM_THRESHOLD})"
+        return value + f", matched `{match}`" if match else value
 
     @staticmethod
     async def _reply(ctx: commands.Context, title: str, description: str, color: int = GREEN):

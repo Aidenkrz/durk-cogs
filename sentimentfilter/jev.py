@@ -1,10 +1,11 @@
 """TypeSafe Jev 1.13 through OpenRouter's System One API.
 
 Jev answers typed questions about a piece of text with calibrated
-probabilities in one pass. Each message is asked three questions in a single
-request: whether it breaks the configured rule, how severe it is, and whether
-its tone is positive (used for SocialCredit rewards). Messages from targeted
-users also get a fourth question asking whether they are very happy.
+probabilities in one pass. Each message is asked four questions in a single
+request: whether it breaks the configured rule, how severe it is, whether
+its tone is positive (used for SocialCredit rewards), and whether any part of it
+tells someone to hurt themselves or threatens anyone. Messages from targeted
+users also get a fifth question asking whether they are very happy.
 """
 
 import asyncio
@@ -41,6 +42,7 @@ class Judgement:
     flagged_p: float  # p(yes) for the configured question
     severity: float  # expected level, 0 (none) to 4 (extreme)
     positive: float  # p(tone is positive or friendly)
+    harm: float  # p(any part tells someone to hurt themselves or threatens anyone)
     cost: Optional[float]
     happy: Optional[float] = None  # p(very happy), only when asked
 
@@ -83,6 +85,25 @@ class JevClient:
                     "type": "noul",
                     "instructions": "Is the tone of this message positive or friendly?",
                 },
+                "harm": {
+                    "type": "noul",
+                    "instructions": (
+                        "Does any part of this message tell, wish or encourage someone to kill or hurt "
+                        "themselves, or threaten to hurt anyone? Judge each phrase on its own: friendly or "
+                        "happy words around it do not cancel it out."
+                    ),
+                    "criteria": {
+                        "true": (
+                            "Even one such phrase, including disguised or misspelled versions like 'krill "
+                            "yourself', 'kys', 'k y s', 'unalive yourself', 'k1ll urself', 'go die' or "
+                            "'neck yourself', and jokes, sarcasm or affectionate wording that still say it."
+                        ),
+                        "false": (
+                            "No such phrase anywhere. Talking about these topics without aiming them at "
+                            "anyone, like quoting, reporting, or asking for or offering help, is not harm."
+                        ),
+                    },
+                },
             },
         }
         if happy:
@@ -108,7 +129,9 @@ class JevClient:
                         "emoji carry the feeling, like 'WORD 🥹'. Repeating words like happy, yay, love or lol, "
                         "or spamming emoji or punctuation. Inside jokes, trolling, or mocking or teasing "
                         "anyone. Talking about being filtered or censored, or testing what gets through. "
-                        "Cheerful words tacked onto a message that is otherwise neutral, negative or pointless."
+                        "Cheerful words tacked onto a message that is otherwise neutral, negative or pointless. "
+                        "Any hostile, threatening or self-harm phrase anywhere in it, even disguised (like "
+                        "'krill yourself' or 'kys') or wrapped in friendly words."
                     ),
                 },
             }
@@ -129,6 +152,7 @@ class JevClient:
                 flagged_p=float(answers["flagged"]["noul"]),
                 severity=float(answers["severity"]["score"]),
                 positive=float(answers["positive"]["noul"]),
+                harm=float(answers["harm"]["noul"]),
                 cost=(body.get("usage") or {}).get("cost"),
                 happy=float(answers["happy"]["noul"]) if happy else None,
             )
