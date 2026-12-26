@@ -1,0 +1,12 @@
+{
+    "author": ["Durk"],
+    "install_msg": "Thanks for installing CustomCmds! Use `[p]help CustomCmds` for a list of commands.",
+    "name": "CustomCmds",
+    "short": "Lets moderators add simple commands that reply with a message or embed.",
+    "description": "Moderators can add per-server commands that reply with a set message or embed. Names are checked against existing bot commands, aliases and Red's CustomCommands.",
+    "tags": ["custom commands", "embed", "moderation", "utility"],
+    "requirements": [],
+    "required_cogs": {},
+    "min_bot_version": "3.5.0",
+    "end_user_data_statement": "This cog does not store any personal user data."
+}
